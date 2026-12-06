@@ -40,7 +40,7 @@ as local, or a file listed in `.git/info/exclude` (per clone, never committed, u
 
 | Tool | Pointer | Content |
 |---|---|---|
-| Claude Code | `CLAUDE.local.md` in the repo root (add it to `.git/info/exclude` if it is not ignored already) | `@<kb-path>/AGENTS.md` |
+| Claude Code | `CLAUDE.local.md` in the repo root (add it to `.git/info/exclude` if it is not ignored already); if the installed version does not load it, a `CLAUDE.md` in the repo root added to `.git/info/exclude` (only if the repo has none) | `@<kb-path>/AGENTS.md`; Claude Code asks once to approve imports from outside the repo |
 | Codex | `AGENTS.override.md` in the repo root, added to `.git/info/exclude` | See the warning below |
 | Gemini CLI | `GEMINI.md` in the repo root, added to `.git/info/exclude`, if the repo has no `GEMINI.md`; otherwise a user-level `~/.gemini/GEMINI.md` entry scoped to this repo | `@<kb-path>/AGENTS.md`, plus the textual instruction below in case the import is not resolved |
 
@@ -58,8 +58,12 @@ Before any task in this repo, read these two files, in this order:
 coexist with an existing file: a line saying "Before any task in this repo, read
 `<kb-path>/AGENTS.md` and follow its routing table."
 
-After writing the pointer, check that it works: start a fresh session in the repo and ask it
-what the KB says about the repo type and the recorded commit.
+After writing the pointer, check that it works: a fresh session in the repo, asked what the
+KB says about the repo type and the recorded commit, must answer without reading files. Ask
+the **user** to run this check from their own terminal: a session that the agent launches
+from inside its own session can inherit its settings (child-session or remote modes skip
+instruction files), so its answer proves nothing either way. Until the user confirms, report
+the pointer as unchecked.
 
 ## Execution mode by tool
 
