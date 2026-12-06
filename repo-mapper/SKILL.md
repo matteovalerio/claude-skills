@@ -1,6 +1,6 @@
 ---
 name: repo-mapper
-description: "Map a backend, frontend or fullstack repository into a verified, agent-oriented knowledge base of .md files: a CLAUDE.md router plus overview/, architecture/, flows/, data/, gotchas/ and operations/. Every statement is backed by a file:line citation and checked by an adversarial verifier before it is written. Use when asked to document, map or onboard onto a repo, to write docs for agents that will work on it, or to refresh an existing knowledge base after new commits."
+description: "Map a backend, frontend or fullstack repository into a verified, agent-oriented knowledge base of .md files: an AGENTS.md router plus overview/, architecture/, flows/, data/, gotchas/ and operations/. Every statement is backed by a file:line citation and checked by an adversarial verifier before it is written. Use when asked to document, map or onboard onto a repo, to write docs for agents that will work on it, or to refresh an existing knowledge base after new commits. Works with Claude Code, Codex and Gemini CLI."
 ---
 
 # Purpose
@@ -16,14 +16,63 @@ the one that found it) or explicitly marked **UNVERIFIED**.
 # Workflow
 
 This skill explicitly asks for subagents. The main session is the **coordinator**; it delegates
-exploration and checking to cheaper models and is the only one that writes the KB.
+exploration and checking to other agents, on cheaper models where possible, and is the only
+one that writes the KB.
+
+The skill is provider-agnostic. It names model **tiers** (`fast`, `standard`, `strong`) and
+agent **capabilities** (read-only explorer, general agent told it is read-only), never a
+specific model or tool. `references/providers.md` maps them onto Claude Code, Codex and
+Gemini CLI: read it in Phase 0.
+
+## Execution modes
+
+| Mode | When | How |
+|---|---|---|
+| **A** | The tool has subagents and can set a model per subagent | Spawn subagents, each on the tier the tables below give |
+| **B** | Subagents, but one model for all | Spawn subagents on one model; ignore the tiers |
+| **C** | No subagents, or the user prefers to run them by hand | **Manual sessions through task files** (below) |
+
+In every mode, a verifier is a **fresh agent** that has never seen the finding's reasoning.
+Never verify findings in the same context that produced them: that is a re-read, not an
+adversarial check.
+
+### Mode C: task files
+
+Wherever the workflow says "spawn", the coordinator instead writes a task file and the user
+runs it in a new session (any tool, any model; a different provider is a plus for
+verification). The coordination happens through files in `<kb-path>/_work/`:
+
+```
+_work/
+  explore/<NN>-<area>.md        explore/results/<NN>-<area>.yaml
+  verify/<NN>-<area>.md         verify/results/<NN>-<area>.yaml
+  cold-read/01-questions.md     cold-read/results/01-answers.md
+```
+
+Each task file is self-contained, since the new session knows nothing else:
+- a header: the tier to use, **read-only**, the repo path (or for the cold-read test: the KB
+  path and "do not open the repo"), the exact result file to write;
+- the full prompt the subagent would have received (explorer prompt, verifier prompt with
+  the batch of `id`, `claim`, `evidence` only, or the cold-read questions);
+- the required output format.
+
+The coordinator writes all task files of a phase at once, gives the user the list with one
+line to paste in each new session (`Run the task in <path>; write only the result file it
+names.`), and continues when the results are there. To keep the number of sessions low, make
+batches larger than in modes A/B: one task per area, not one per batch of 10–20 claims.
+`_work/` is not part of the KB: no router links to it, but keep it, since the refuted claims
+are useful in update mode.
 
 ## Phase 0: setup (ask the user)
 
 Ask, in one round:
-1. **Where** to create the KB. Suggest a folder outside the repo (e.g. `~/progetti/docs/<repo>/`)
-   and loading it into the repo through a git-ignored `CLAUDE.local.md` containing
-   `@<kb-path>/CLAUDE.md`, so personal docs are not committed to the team repo.
+0. **Which tool** they use (Claude Code, Codex, Gemini CLI) and, from
+   `references/providers.md`, propose the **execution mode** (A, B or C). If custom agent
+   files are needed for read-only agents or per-agent models, ask before creating them, and
+   only at user level.
+1. **Where** to create the KB. Suggest a folder outside the repo (e.g. `~/progetti/docs/<repo>/`),
+   loaded into the repo through a **pointer** that is not committed to the team repo (per tool:
+   see `references/providers.md`; for Codex, the pointer must not hide the team's `AGENTS.md`).
 2. **Which environments** they can query (DB dev/staging/prod, AWS account, log groups) and
    which are sensitive (e.g. "staging is the client's live environment"). For a frontend:
    the deployed URLs per environment, which backend each one points to, and which test
@@ -41,16 +90,16 @@ Record the commit the KB is built against: `git rev-parse --short HEAD` and the 
 ## Phase 1: recon (coordinator, no subagents)
 
 Read on your own: README, manifests (`package.json`, `pyproject.toml`, `go.mod`…), infra
-folder (CDK, CloudFormation, Terraform, serverless), CI config, existing docs and CLAUDE.md,
-`git log --oneline -n 100`, the directory tree to depth 3. For a frontend also: framework
-config (`next.config.*`, `vite.config.*`, `angular.json`, `nuxt.config.*`), the routing folder
+folder (CDK, CloudFormation, Terraform, serverless), CI config, existing docs and agent
+instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`), `git log --oneline -n 100`, the
+directory tree to depth 3. For a frontend also: framework config (`next.config.*`, `vite.config.*`, `angular.json`, `nuxt.config.*`), the routing folder
 (`app/`, `pages/`, router files), `.env.example`, the hosting config (Amplify, S3+CloudFront,
 Vercel, nginx).
 
 **Classify the repo**: `backend`, `frontend`, or `fullstack` (monorepo, or a framework with
 both UI and API routes, e.g. Next.js with route handlers). The type decides which items of
 each section below apply: sections marked **[BE]** are for backend, **[FE]** for frontend,
-unmarked ones for both; a fullstack repo gets both. Write the type in `CLAUDE.md`.
+unmarked ones for both; a fullstack repo gets both. Write the type in `AGENTS.md`.
 
 Produce the **area plan**: the list of areas to explore and, for each, the agent that takes
 it. Backend: one area per main flow or pipeline stage, plus infra, config, data model.
@@ -66,14 +115,14 @@ pages, API calls…) and **ask the user the verification scope**:
 
 ## Phase 2: explore (parallel subagents, read-only)
 
-| Task | Agent | Model |
+| Task | Agent | Tier |
 |---|---|---|
-| Stack inventory: language and runtime version in every place it is pinned (`.nvmrc`, `.node-version`, `engines`, `.python-version`, `requires-python`, `go` directive, Dockerfile `FROM`, Lambda `runtime` in the IaC, CI setup steps, `tsconfig` `target`); package manager and its version (`packageManager`, lockfile type); framework and main libraries, both the range declared in the manifest and the version resolved in the lockfile | `Explore` | `haiku` |
-| [BE] Mechanical inventory: file tree, env vars read and where, handlers/lambdas, cron expressions, API routes, tables and columns from migrations, git log summary | `Explore` | `haiku` |
-| [FE] Mechanical inventory: pages/routes and their files, route guards and required roles, every API call (method, path, caller file), env vars (build-time vs runtime), stores/contexts, browser storage keys (localStorage, sessionStorage, cookies), feature flags, i18n namespaces, git log summary | `Explore` | `haiku` |
-| [BE] Understanding a flow: one agent per flow or pipeline stage; inputs, outputs, state transitions, side effects, error handling, traps | `general-purpose`, told it is read-only | `sonnet` |
-| [FE] Understanding a journey: one agent per journey; screens and components involved, data loaded and when, user actions → API calls, client-side validation and calculations, loading/error/empty states, who can see what, traps | `general-purpose`, told it is read-only | `sonnet` |
-| [FE] API contract check, when the backend repo is available: for each API call, does the endpoint exist, do request and response shapes match the backend | `general-purpose`, told it is read-only | `sonnet` |
+| Stack inventory: language and runtime version in every place it is pinned (`.nvmrc`, `.node-version`, `engines`, `.python-version`, `requires-python`, `go` directive, Dockerfile `FROM`, Lambda `runtime` in the IaC, CI setup steps, `tsconfig` `target`); package manager and its version (`packageManager`, lockfile type); framework and main libraries, both the range declared in the manifest and the version resolved in the lockfile | read-only explorer | `fast` |
+| [BE] Mechanical inventory: file tree, env vars read and where, handlers/lambdas, cron expressions, API routes, tables and columns from migrations, git log summary | read-only explorer | `fast` |
+| [FE] Mechanical inventory: pages/routes and their files, route guards and required roles, every API call (method, path, caller file), env vars (build-time vs runtime), stores/contexts, browser storage keys (localStorage, sessionStorage, cookies), feature flags, i18n namespaces, git log summary | read-only explorer | `fast` |
+| [BE] Understanding a flow: one agent per flow or pipeline stage; inputs, outputs, state transitions, side effects, error handling, traps | general agent, told it is read-only | `standard` |
+| [FE] Understanding a journey: one agent per journey; screens and components involved, data loaded and when, user actions → API calls, client-side validation and calculations, loading/error/empty states, who can see what, traps | general agent, told it is read-only | `standard` |
+| [FE] API contract check, when the backend repo is available: for each API call, does the endpoint exist, do request and response shapes match the backend | general agent, told it is read-only | `standard` |
 
 Every explorer prompt states: the area, the files to start from, that the task is read-only,
 and that the output is **a list of findings in the format below, nothing else**. A finding
@@ -91,19 +140,20 @@ without a citation is discarded by the coordinator.
   snippet: |                    # the few lines that prove it, copied verbatim
     if (missedCount >= cfg.closeAfter) { ... }
   needs_data: false             # true if the claim also depends on prod data/config
-  found_by: sonnet/flow-closer
+  found_by: standard/flow-closer # <tier>/<role>; in mode B or C add the model used
 ```
 
 ## Phase 3: verify (adversarial subagents)
 
-Group the findings in **batches of 10–20 claims from the same area** and give each batch to a
-fresh verifier. A verifier is never the agent that produced the finding.
+Group the findings in **batches of 10–20 claims from the same area** (mode C: one task per
+area) and give each batch to a fresh verifier. A verifier is never the agent that produced
+the finding, and never the coordinator's own context.
 
-| Findings | Model |
+| Findings | Tier |
 |---|---|
-| Inventory (`fact` from haiku) | `haiku` or `sonnet` |
-| `bug`, `trap`, states, flow semantics | `sonnet` |
-| Anything the coordinator would rate P1 or P2 (see `problems-report.md`) | `opus` |
+| Inventory (`fact` from the `fast` tier) | `fast` or `standard` |
+| `bug`, `trap`, states, flow semantics | `standard` |
+| Anything the coordinator would rate P1 or P2 (see `problems-report.md`) | `strong` |
 
 The verifier receives **only** `id`, `claim`, `evidence`: not the snippet, not the explorer's
 reasoning, so it has to read the code itself. Its prompt:
@@ -166,7 +216,7 @@ Writing rules:
 - **One source of truth per fact**: state it once, link to it elsewhere.
 - Mark anything not verified with **UNVERIFIED** inline and list it in `open-questions.md`.
 - Omit folders and files that do not apply to this repo (a library has no `flows/`); the
-  `CLAUDE.md` router lists only what exists.
+  `AGENTS.md` router lists only what exists.
 - Every `index.md` is a router table:
 
   | File | Read it when you need… |
@@ -174,8 +224,8 @@ Writing rules:
 
 ## Phase 6: cold-read test
 
-Spawn a fresh `sonnet` agent with access to the KB only (not the repo). Ask it 10 questions
-the coordinator picks to cover each folder (any repo: "which Node/Python version runs in
+Spawn a fresh `standard`-tier agent (mode C: a task file for a new session) with access to
+the KB only (not the repo). Ask it 10 questions the coordinator picks to cover each folder (any repo: "which Node/Python version runs in
 production, and where is it set?"; backend: "which lambda moves a record from
 state 3 to 4?", "where is the S3 bucket configured?"; frontend: "which endpoint does the Save
 button on the detail page call?", "which role can open /admin/users, and where is that
@@ -183,13 +233,13 @@ enforced?", "where is the price on the list page computed?"). Check each answer 
 code. A wrong or
 missing answer is a gap in the KB: fix it and re-test those questions.
 
-Report to the user: the KB path, the commit, number of findings confirmed / refuted /
-open, the cold-read score, and the operations still waiting for them.
+Report to the user: the KB path, the commit, the execution mode, number of findings
+confirmed / refuted / open, the cold-read score, and the operations still waiting for them.
 
 # Structure of the KB
 
 ```
-CLAUDE.md
+AGENTS.md
 overview/
 architecture/
 flows/
@@ -199,11 +249,12 @@ operations/
   sql/   cloudwatch/   aws-cli/   http/   browser/   …   (one subfolder per operation domain)
     <op files>
     results/
+_work/          (mode C task files and results; not routed)
 ```
 
 Each folder has an `index.md` router.
 
-## CLAUDE.md
+## AGENTS.md
 
 Entry point. Contains:
 - repo path, remote, branch, repo type (backend / frontend / fullstack), one-paragraph purpose;
@@ -214,7 +265,9 @@ Entry point. Contains:
 - **"Verified against commit `<sha>` on `<date>`"**;
 - the routing table "You need… → Go to";
 - team rules that the code cannot tell (who to ask before changing what);
-- the KB conventions (relative paths, UTC unless stated, UNVERIFIED marker).
+- the KB conventions (relative paths, UTC unless stated, UNVERIFIED marker);
+- the execution mode and tools used to build it (e.g. "mode A, Claude Code"), so update mode
+  can reuse them.
 
 ## overview/
 
@@ -350,13 +403,14 @@ Naming:
 # Update mode
 
 When the KB already exists:
-1. Read `CLAUDE.md` for the recorded commit; run `git log --oneline <sha>..HEAD` and
-   `git diff --stat <sha>..HEAD`.
+1. Read `AGENTS.md` for the recorded commit (a KB built by an older version of this skill
+   has `CLAUDE.md` instead: rename it to `AGENTS.md`, update the pointer in the repo, and
+   tell the user); run `git log --oneline <sha>..HEAD` and `git diff --stat <sha>..HEAD`.
 2. Map the changed files to KB areas; re-run Phases 2–3 only on those areas. If a manifest,
    lockfile, Dockerfile, version file or runtime setting changed, re-run the stack inventory
    and update `architecture/stack.md` (upgrades also go in `overview/timeline.md`).
 3. Re-verify every existing claim whose `path:line` falls in a changed file (line numbers
    shift: re-locate them).
 4. Add the new commits to `overview/timeline.md`, update the states in `problems-report.md`
-   (fixes merged → done with the commit), update the commit stamp in `CLAUDE.md`.
+   (fixes merged → done with the commit), update the commit stamp in `AGENTS.md`.
 5. Re-run the cold-read test on the touched areas.
