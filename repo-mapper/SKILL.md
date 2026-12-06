@@ -126,7 +126,9 @@ pages, API calls…) and **ask the user the verification scope**:
 
 Every explorer prompt states: the area, the files to start from, that the task is read-only,
 and that the output is **a list of findings in the format below, nothing else**. A finding
-without a citation is discarded by the coordinator.
+without a citation is discarded by the coordinator. **One claim, one checkable fact**: a
+finding that bundles several facts tends to come back `PARTIAL` and costs a manual review;
+split it.
 
 ### Finding format
 
@@ -169,15 +171,21 @@ reasoning, so it has to read the code itself. Its prompt:
 > `PARTIAL` (what is true, what is not, with evidence) or `NEEDS-DATA` (true in the code,
 > but the outcome depends on data, config or runtime behavior you cannot see, such as what a
 > deployed page shows or what an endpoint returns: say which check would settle it).
+> If a cited line is off, give the correct `path:line`.
 
 Routing of verdicts:
-- `CONFIRMED` → goes into the KB.
+- `CONFIRMED` → goes into the KB, with the `path:line` as corrected by the verifier (explorers
+  are often a few lines off).
 - `REFUTED` → dropped; keep a line in the coordinator's working notes so it is not
   rediscovered.
 - `PARTIAL` or explorer/verifier disagreement → the coordinator reads the code itself and
   decides; if it still cannot, the claim goes to `gotchas/open-questions.md`.
 - `NEEDS-DATA` → written as UNVERIFIED in the KB, added to `gotchas/open-questions.md`, and
   an operation is prepared for the user (Phase 4).
+
+Severity is often clear only after verification, or while writing `problems-report.md`. A
+finding that ends up P1 or P2 and was verified below the `strong` tier gets a second,
+`strong` verifier before it is written with that severity.
 
 ## Phase 4: operations for the user
 
